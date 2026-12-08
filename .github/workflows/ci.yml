@@ -1,0 +1,91 @@
+name: Tests and release
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - '**'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --parallel
+      - run: ctest --test-dir build --output-on-failure --no-tests=error
+
+      - name: Build distribution
+        if: startsWith(github.ref, 'refs/tags/')
+        run: cpack --config build/CPackConfig.cmake -B dist
+
+      - name: Upload distribution
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@v4
+        with:
+          name: redis-lite-${{ matrix.os }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  deploy-check:
+    name: Verify installed distribution on ${{ matrix.os }}
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: redis-lite-${{ matrix.os }}
+          path: dist
+
+      - name: Extract and run the installed application
+        shell: bash
+        run: |
+          mkdir installed
+          tar -xzf dist/*.tar.gz -C installed --strip-components=1
+          printf 'SET city Moscow\nGET city\nDEL city\nGET city\nQUIT\n' |
+            ./installed/bin/target_exec > actual.txt
+          printf '%s\n' 'In-memory key-value store. Type HELP for commands.' \
+            OK Moscow 1 '(nil)' Bye. > expected.txt
+          diff -u expected.txt actual.txt
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: deploy-check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: redis-lite-*
+          path: dist
+          merge-multiple: true
+
+      - name: Attach distributions to GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/*.tar.gz --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/*.tar.gz --verify-tag --generate-notes
+          fi
