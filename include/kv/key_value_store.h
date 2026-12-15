@@ -2,11 +2,14 @@
 
 #include <cstddef>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace kv {
+
+class Transaction;
 
 class KeyValueStore {
 public:
@@ -17,9 +20,11 @@ public:
     std::vector<std::string> keys() const;
     std::size_t size() const;
     void clear();
+    void apply(const Transaction& transaction);
 
 private:
     std::map<std::string, std::string> values_;
+    mutable std::mutex mutex_;
 };
 
 } // namespace kv
